@@ -13,6 +13,36 @@ document.addEventListener('DOMContentLoaded', () => {
     const loadingDiv = document.getElementById('loading');
     const resultatsDiv = document.getElementById('resultats');
 
+    resultatsDiv.addEventListener('click', (event) => {
+        const boutonCategorie = event.target.closest('.category-toggle');
+        if (!boutonCategorie) {
+            return;
+        }
+
+        const tableau = boutonCategorie.closest('table');
+        const indexCategorie = boutonCategorie.dataset.columnIndex;
+        const restaurerToutes = tableau.dataset.focusedColumn === indexCategorie;
+
+        tableau.querySelectorAll('[data-column-index]').forEach(cellule => {
+            cellule.hidden = !restaurerToutes
+                && cellule.dataset.columnIndex !== '0'
+                && cellule.dataset.columnIndex !== indexCategorie;
+        });
+
+        if (restaurerToutes) {
+            delete tableau.dataset.focusedColumn;
+        } else {
+            tableau.dataset.focusedColumn = indexCategorie;
+        }
+
+        tableau.querySelectorAll('.category-toggle').forEach(bouton => {
+            bouton.setAttribute(
+                'aria-pressed',
+                String(!restaurerToutes && bouton.dataset.columnIndex === indexCategorie)
+            );
+        });
+    });
+
     if (formGrille) {
         formGrille.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -213,12 +243,23 @@ document.addEventListener('DOMContentLoaded', () => {
         // 4. Construction du tableau HTML moderne
         let html = `
             <h2 class="nageur-title">${echapperHtml(titreFormat)}</h2>
+            <p class="column-toggle-hint">Cliquez sur une catégorie pour isoler sa colonne, puis recliquez dessus pour tout réafficher.</p>
             <div class="table-responsive">
                 <table class="modern-table">
                     <thead>
                         <tr>
-                            <th>Epreuve / Nage</th>
-                            ${categories.map(cat => `<th>${echapperHtml(cat)}</th>`).join('')}
+                            <th scope="col" data-column-index="0">Epreuve / Nage</th>
+                            ${categories.map((cat, index) => `
+                                <th scope="col" data-column-index="${index + 1}">
+                                    <button
+                                        type="button"
+                                        class="category-toggle"
+                                        data-column-index="${index + 1}"
+                                        aria-pressed="false"
+                                        title="Cliquer pour isoler cette colonne, puis recliquer pour tout réafficher."
+                                    >${echapperHtml(cat)}</button>
+                                </th>
+                            `).join('')}
                         </tr>
                     </thead>
                     <tbody>
@@ -228,10 +269,10 @@ document.addEventListener('DOMContentLoaded', () => {
         epreuves.forEach(epreuve => {
             html += `
                 <tr>
-                    <td class="nage">${echapperHtml(epreuve)}</td>
-                    ${categories.map(cat => {
+                    <td class="nage" data-column-index="0">${echapperHtml(epreuve)}</td>
+                    ${categories.map((cat, index) => {
                         const temps = matrice[epreuve][cat] || '-';
-                        return `<td class="time">${echapperHtml(temps)}</td>`;
+                        return `<td class="time" data-column-index="${index + 1}">${echapperHtml(temps)}</td>`;
                     }).join('')}
                 </tr>
             `;
