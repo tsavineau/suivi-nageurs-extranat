@@ -234,15 +234,20 @@ def _scraper_grille_qualification(
         )
 
     objets_temps = []
-    bassin_defaut = 25 if type_qualif in ("85", "87") else 50
-    bassin_courant = bassin_defaut
+    bassin_courant = 25 if type_qualif in ("85", "87") else 50
+    bloc_bassin_50 = False
 
     for tbody in tbodies:
         texte_tbody = tbody.text.strip()
         if "exclusivement en bassin de 50" in texte_tbody:
             bassin_courant = 50
+            bloc_bassin_50 = True
         elif "exclusivement en bassin de 25" in texte_tbody:
             bassin_courant = 25
+            bloc_bassin_50 = False
+
+        if type_qualif in ("84", "86") and not bloc_bassin_50:
+            continue
 
         lignes = tbody.find_all('tr')
         if not lignes:

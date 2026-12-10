@@ -18,10 +18,31 @@ DISCOVERY_HTML = """
 
 GRID_HTML = """
 <table>
-  <thead><tr><th>Épreuve</th><th>C1</th></tr></thead>
+  <thead>
+    <tr><th colspan="2">Temps à réaliser exclusivement en bassin de 50 mètres</th></tr>
+  </thead>
   <tbody>
     <tr><td>Catégorie</td><td>C1</td></tr>
     <tr><td>50 Nage Libre</td><td>00:30.00</td></tr>
+  </tbody>
+</table>
+"""
+
+BASSIN_BLOCKS_HTML = """
+<table>
+  <thead>
+    <tr><th colspan="2">Temps à réaliser exclusivement en bassin de 50 mètres</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Épreuve</td><td>C1</td></tr>
+    <tr><td>50 Nage Libre</td><td>00:27.00</td></tr>
+  </tbody>
+  <thead>
+    <tr><th colspan="2">Temps à réaliser exclusivement en bassin de 25 mètres</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Épreuve</td><td>C1</td></tr>
+    <tr><td>50 Nage Libre</td><td>00:28.00</td></tr>
   </tbody>
 </table>
 """
@@ -62,6 +83,27 @@ class ScraperSeasonGridTests(unittest.TestCase):
             idclt_par_type,
             {"84": "100", "86": "99", "85": "98", "87": "97"},
         )
+
+    def test_50m_qualification_types_ignore_25m_blocks(self):
+        soup = scraper.BeautifulSoup(BASSIN_BLOCKS_HTML, "html.parser")
+
+        for type_qualif in ("84", "86"):
+            with self.subTest(type_qualif=type_qualif):
+                with patch("scraper._requete_page_ffn", return_value=soup):
+                    donnees = scraper._scraper_grille_qualification(
+                        "2027", type_qualif, "100", "1"
+                    )
+
+                self.assertEqual(len(donnees), 1)
+                self.assertEqual(donnees[0].temps, "00:27.00")
+                self.assertEqual(donnees[0].bassin, 50)
+
+        with patch("scraper._requete_page_ffn", return_value=soup):
+            donnees_25m = scraper._scraper_grille_qualification(
+                "2027", "85", "98", "1"
+            )
+
+        self.assertEqual({item.bassin for item in donnees_25m}, {25, 50})
 
     def test_scrapes_all_genres_and_persists_stable_type_codes(self):
         requetes_grilles = []
