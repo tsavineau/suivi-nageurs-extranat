@@ -38,10 +38,35 @@
             🔍 Charger la grille
         </button>
 
+        <button
+            type="button"
+            class="btn-sync btn-danger"
+            id="vider-grilles"
+            {% if not purge_enabled %}disabled title="Configurez GRID_PURGE_TOKEN sur le serveur pour activer le vidage."{% endif %}
+        >
+            🗑️ Vider
+        </button>
+
         <a href="{{ url_for('afficher_nageurs') }}" class="btn-sync">
             ⬅️ Retour aux nageurs
         </a>
     </form>
+
+    {% if not purge_enabled %}
+    <p class="purge-disabled">Configurez GRID_PURGE_TOKEN sur le serveur pour activer le vidage des grilles.</p>
+    {% endif %}
+
+    <dialog id="purge-dialog" aria-labelledby="purge-title">
+        <form id="purge-form">
+            <h2 id="purge-title">Confirmer le vidage des grilles</h2>
+            <label for="purge-token">Secret de maintenance</label>
+            <input id="purge-token" type="password" autocomplete="off" required>
+            <div class="purge-dialog-actions">
+                <button type="button" class="btn-sync" id="annuler-vidage">Annuler</button>
+                <button type="submit" class="btn-sync btn-danger" id="confirmer-vidage">Vider toutes les saisons</button>
+            </div>
+        </form>
+    </dialog>
 
     <div id="loading" class="status" style="display: none;">Chargement et vérification des données en cours...</div>
 

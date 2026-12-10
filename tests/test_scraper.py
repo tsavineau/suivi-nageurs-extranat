@@ -4,7 +4,7 @@ from unittest.mock import patch
 from flask import Flask
 
 import scraper
-from models import TempsQualification, db
+from models import Nageur, TempsQualification, db
 
 
 DISCOVERY_HTML = """
@@ -188,6 +188,45 @@ class ScraperSeasonGridTests(unittest.TestCase):
         self.assertEqual(seconde_serie[-1]["idsex"], "2")
         self.assertEqual(second_result.erreurs, [])
         self.assertEqual(TempsQualification.query.count(), 8)
+
+    def test_purge_removes_every_season_without_removing_swimmers(self):
+        db.session.add_all(
+            [
+                TempsQualification(
+                    annee="2025",
+                    type_qualif="84",
+                    genre="1",
+                    epreuve="50 NL",
+                    bassin=50,
+                    categorie="C1",
+                    temps="00:30.00",
+                    temps_en_sec=30.0,
+                ),
+                TempsQualification(
+                    annee="2027",
+                    type_qualif="85",
+                    genre="2",
+                    epreuve="100 NL",
+                    bassin=25,
+                    categorie="C2",
+                    temps="01:05.00",
+                    temps_en_sec=65.0,
+                ),
+                Nageur(
+                    licence=123456,
+                    nom_prenom="DUPONT Jean",
+                    annee_naissance=1980,
+                    genre="H",
+                ),
+            ]
+        )
+        db.session.commit()
+
+        deleted_count = scraper.vider_grilles_qualification()
+
+        self.assertEqual(deleted_count, 2)
+        self.assertEqual(TempsQualification.query.count(), 0)
+        self.assertEqual(Nageur.query.count(), 1)
 
 
 if __name__ == "__main__":

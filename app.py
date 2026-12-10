@@ -3,13 +3,21 @@ from flask import Flask, render_template, request, jsonify
 from flask_caching import Cache
 from models import db, TempsQualification, Nageur
 from constants import nettoyer_epreuve
-from scraper import scraper_et_enregistrer_temps, obtenir_qualifies_club, enregistrer_nageurs_bdd, convertir_en_secondes
+from scraper import (
+    scraper_et_enregistrer_temps,
+    obtenir_qualifies_club,
+    enregistrer_nageurs_bdd,
+    convertir_en_secondes,
+    vider_grilles_qualification,
+)
 from extranatapi import Wrapper
 import os
 import json
+import secrets
 from math import ceil
 from threading import Lock
 from time import monotonic
+from sqlalchemy.exc import SQLAlchemyError
 
 app = Flask(__name__)
 
@@ -26,6 +34,10 @@ DB_PATH = os.path.join(INSTANCE_PATH, 'natation.db')
 # 4. Configuration Flask / SQLAlchemy
 app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_PATH}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+purge_token = os.environ.get('GRID_PURGE_TOKEN', '').strip()
+if purge_token and len(purge_token) < 32:
+    raise RuntimeError('GRID_PURGE_TOKEN must contain at least 32 characters.')
+app.config['GRID_PURGE_TOKEN'] = purge_token
 
 db.init_app(app)
 
@@ -107,7 +119,11 @@ def grille_tps():
         (saison_courante - 1, f'Saison {saison_courante - 1} (précédente)')
     ]
 
-    return render_template('grille_tps.html', annees_grille=annees_grille)
+    return render_template(
+        'grille_tps.html',
+        annees_grille=annees_grille,
+        purge_enabled=bool(app.config['GRID_PURGE_TOKEN']),
+    )
 
 # ==========================================
 # API
@@ -206,6 +222,46 @@ def get_grille():
         'donnees': donnees_json,
         'avertissements': resultat_scraping.erreurs
     }), 200
+
+
+@app.route('/api/grilles', methods=['DELETE'])
+def vider_grilles():
+    token_attendu = app.config['GRID_PURGE_TOKEN']
+    if not token_attendu:
+        return jsonify({
+            'success': False,
+            'message': 'La suppression des grilles est désactivée sur ce serveur.'
+        }), 503
+
+    scheme, separator, token_fourni = request.headers.get('Authorization', '').partition(' ')
+    if (
+        scheme.lower() != 'bearer'
+        or not separator
+        or not secrets.compare_digest(
+            token_fourni.encode('utf-8'),
+            token_attendu.encode('utf-8'),
+        )
+    ):
+        return jsonify({
+            'success': False,
+            'message': 'Secret de maintenance invalide.'
+        }), 401
+
+    try:
+        nb_grilles_supprimees = vider_grilles_qualification()
+    except SQLAlchemyError:
+        app.logger.exception("Échec du vidage des grilles de qualification.")
+        return jsonify({
+            'success': False,
+            'message': 'La suppression des grilles a échoué.'
+        }), 500
+
+    cache.clear()
+    return jsonify({
+        'success': True,
+        'message': f'{nb_grilles_supprimees} lignes de grilles supprimées pour toutes les saisons.'
+    }), 200
+
 
 @app.route('/api/nageur/<int:iuf>/summary', methods=['GET'])
 @cache.cached(timeout=3600, key_prefix=lambda: request.url)

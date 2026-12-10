@@ -392,9 +392,20 @@ def scraper_et_enregistrer_temps(
     donnees_selection = list(db.session.execute(stmt_selection).scalars().all())
     return ResultatScrapingGrille(donnees_selection, erreurs)
 
-    # ==========================================
-    # 3. SCRAPING DES QUALIFIÉS D'UN CLUB
-    # ==========================================
+
+def vider_grilles_qualification() -> int:
+    try:
+        resultat = db.session.execute(db.delete(TempsQualification))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+    return resultat.rowcount or 0
+
+# ==========================================
+# 3. SCRAPING DES QUALIFIÉS D'UN CLUB
+# ==========================================
 def obtenir_qualifies_club(annee: str = None, id_club: str = "375"):
     
     if annee is None:

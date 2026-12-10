@@ -72,6 +72,85 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const boutonVider = document.getElementById('vider-grilles');
+    const purgeDialog = document.getElementById('purge-dialog');
+    const purgeForm = document.getElementById('purge-form');
+    const tokenInput = document.getElementById('purge-token');
+    const annulerVidage = document.getElementById('annuler-vidage');
+    const confirmerVidage = document.getElementById('confirmer-vidage');
+
+    if (
+        boutonVider
+        && !boutonVider.disabled
+        && purgeDialog
+        && purgeForm
+        && tokenInput
+        && annulerVidage
+        && confirmerVidage
+    ) {
+        boutonVider.addEventListener('click', () => {
+            const confirmation = window.confirm(
+                'Toutes les grilles de toutes les saisons seront supprimées. Les nageurs ne seront pas touchés.'
+            );
+            if (!confirmation) {
+                return;
+            }
+
+            tokenInput.value = '';
+            purgeDialog.showModal();
+            tokenInput.focus();
+        });
+
+        annulerVidage.addEventListener('click', () => purgeDialog.close());
+        purgeDialog.addEventListener('close', () => {
+            tokenInput.value = '';
+        });
+
+        purgeForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            let token = tokenInput.value;
+            if (!token) {
+                return;
+            }
+
+            boutonVider.disabled = true;
+            confirmerVidage.disabled = true;
+            purgeDialog.close();
+            loadingDiv.style.display = 'block';
+            loadingDiv.style.color = '#2563eb';
+            loadingDiv.innerText = 'Suppression des grilles en cours...';
+            resultatsDiv.style.display = 'none';
+
+            try {
+                const response = await fetch('/api/grilles', {
+                    method: 'DELETE',
+                    headers: {
+                        'Authorization': `Bearer ${token}`
+                    }
+                });
+                const data = await response.json();
+
+                if (!response.ok || !data.success) {
+                    loadingDiv.style.color = '#dc2626';
+                    loadingDiv.innerText = data.message || 'Impossible de supprimer les grilles.';
+                    return;
+                }
+
+                loadingDiv.style.color = '#15803d';
+                loadingDiv.innerText = data.message;
+            } catch (err) {
+                console.error('Erreur lors du vidage des grilles:', err);
+                loadingDiv.style.color = '#dc2626';
+                loadingDiv.innerText = 'Erreur de communication avec le serveur.';
+            } finally {
+                token = '';
+                tokenInput.value = '';
+                boutonVider.disabled = false;
+                confirmerVidage.disabled = false;
+            }
+        });
+    }
+
     /**
      * Transforme la liste de données plates [{epreuve, categorie, temps}, ...]
      * en un tableau croisé dynamique trié par nages et par catégories numériques.
