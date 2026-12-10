@@ -50,11 +50,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
 
                     afficherGrilleLigneParLigne(data.donnees, `${typeText} - ${genreText} (${annee})`);
-                    loadingDiv.style.display = 'none';
+                    const avertissements = Array.isArray(data.avertissements) ? data.avertissements : [];
+                    if (avertissements.length) {
+                        loadingDiv.style.display = 'block';
+                        loadingDiv.style.color = '#b45309';
+                        loadingDiv.innerText = `Grille chargée, mais certaines autres grilles n'ont pas pu être récupérées : ${avertissements.join(' | ')}`;
+                    } else {
+                        loadingDiv.style.display = 'none';
+                    }
                     resultatsDiv.style.display = 'block';
                 } else {
                     loadingDiv.style.color = '#dc2626';
-                    loadingDiv.innerText = "Erreur : " + (data.message || "Impossible de charger la grille.");
+                    const erreurs = Array.isArray(data.erreurs) ? ` ${data.erreurs.join(' | ')}` : '';
+                    loadingDiv.innerText = "Erreur : " + (data.message || "Impossible de charger la grille.") + erreurs;
                 }
             } catch (err) {
                 console.error("Erreur Fetch:", err);

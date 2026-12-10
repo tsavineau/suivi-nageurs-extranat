@@ -1,9 +1,36 @@
-import requests, re, json
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from urllib.parse import parse_qs, urlparse
+
+import requests
 from bs4 import BeautifulSoup
 from models import db, TempsQualification, Nageur
 from constants import nettoyer_epreuve
 from sqlalchemy.dialects.sqlite import insert
-from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+TYPE_QUALIF_LABELS = {
+    "84": "N1 - Bassin 50m",
+    "85": "N1 - Bassin 25m",
+    "86": "N2 - Bassin 50m",
+    "87": "N2 - Bassin 25m",
+}
+GENRES = ("1", "2")
+GENRE_LABELS = {"1": "Messieurs", "2": "Dames"}
+
+
+class ErreurScrapingFFN(Exception):
+    pass
+
+
+@dataclass
+class ResultatScrapingGrille:
+    donnees: list[TempsQualification]
+    erreurs: list[str]
 
 # ==========================================
 # 1. FONCTIONS UTILITAIRES / HELPER
@@ -99,137 +126,266 @@ def extraire_infos_nageur(td_nageur):
 # 2. SCRAPING DES GRILLES DE TEMPS DE QUALIF
 # ==========================================
 
-def scraper_et_enregistrer_temps(annee: str, type_qualif: str, genre: str, force_refresh: bool = False):
-    # 1. Anti-surcharge : Vérification en base de données SQLite
-    if not force_refresh:
-        stmt_exists = db.select(
-            db.select(TempsQualification)
-            .filter_by(annee=annee, type_qualif=type_qualif, genre=genre)
-            .exists()
-        )
-        deja_en_base = db.session.execute(stmt_exists).scalar()
-
-        if deja_en_base:
-            stmt_get = db.select(TempsQualification).filter_by(annee=annee, type_qualif=type_qualif, genre=genre)
-            return list(db.session.execute(stmt_get).scalars().all())
-
-    # 2. Requête Web
-    url = f"https://ffn.extranat.fr/webffn/mtr_perfs.php?idact=mtr&go=clt_tps&idsai={annee}&idclt={type_qualif}&idsex={genre}"
+def _requete_page_ffn(url: str, params: dict[str, str], description: str):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-
     try:
-        response = requests.get(url, headers=headers, timeout=10)
-        if response.status_code != 200:
-            return None
+        response = requests.get(url, params=params, headers=headers, timeout=10)
+    except requests.RequestException as exc:
+        raise ErreurScrapingFFN(f"Échec de la requête FFN pour {description}: {exc}") from exc
 
-        soup = BeautifulSoup(response.text, 'html.parser')
-        tbodies = soup.find_all(['thead', 'tbody'])
-        
-        if not tbodies:
-            return None
+    if response.status_code != 200:
+        raise ErreurScrapingFFN(
+            f"FFN a répondu HTTP {response.status_code} pour {description}."
+        )
 
-        objets_temps = []
-        bassin_defaut = 25 if type_qualif in ("85","87")  else 50
-        bassin_courant = bassin_defaut
+    return BeautifulSoup(response.text, 'html.parser')
 
-        # 3. Parcours de chaque bloc <tbody>
-        for tbody in tbodies:
-            # Détection de la spécificité du bassin dans le texte du tbody
-            texte_tbody = tbody.text.strip()
-            if "exclusivement en bassin de 50" in texte_tbody:
-                bassin_courant = 50
-            elif "exclusivement en bassin de 25" in texte_tbody:
-                bassin_courant = 25
 
-            lignes = tbody.find_all('tr')
-            if not lignes:
+def _type_qualif_metier(libelle: str) -> str | None:
+    normalise = unicodedata.normalize("NFKD", libelle)
+    normalise = "".join(
+        caractere for caractere in normalise
+        if not unicodedata.combining(caractere)
+    )
+    normalise = re.sub(r"\s+", " ", normalise).casefold()
+
+    niveau = re.search(r"\bn([12])\b", normalise)
+    if not niveau:
+        return None
+
+    if "grand bassin" in normalise:
+        bassin = "50"
+    elif "petit bassin" in normalise:
+        bassin = "25"
+    else:
+        return None
+
+    type_metier = {
+        ("1", "50"): "84",
+        ("1", "25"): "85",
+        ("2", "50"): "86",
+        ("2", "25"): "87",
+    }
+    return type_metier[(niveau.group(1), bassin)]
+
+
+def _decouvrir_idclt_par_type(annee: str) -> dict[str, str]:
+    url = "https://ffn.extranat.fr/webffn/mtr_perfs.php"
+    soup = _requete_page_ffn(
+        url,
+        {"idact": "mtr", "go": "clt_tps", "idsai": str(annee)},
+        f"la découverte des grilles pour la saison {annee}",
+    )
+    select_idclt = soup.find("select", attrs={"name": "idclt"})
+    if select_idclt is None:
+        raise ErreurScrapingFFN(
+            f"FFN n'a pas fourni la liste des grilles pour la saison {annee}."
+        )
+
+    idclt_par_type = {}
+    for option in select_idclt.find_all("option"):
+        idclt = parse_qs(
+            urlparse(option.get("value", "")).query
+        ).get("idclt", [None])[0]
+        type_metier = _type_qualif_metier(option.get_text(" ", strip=True))
+        if not idclt or not type_metier:
+            continue
+        if type_metier in idclt_par_type:
+            raise ErreurScrapingFFN(
+                f"FFN a fourni plusieurs grilles pour le type {type_metier} en {annee}."
+            )
+        idclt_par_type[type_metier] = idclt
+
+    types_attendus = set(TYPE_QUALIF_LABELS)
+    if (
+        set(idclt_par_type) != types_attendus
+        or len(set(idclt_par_type.values())) != len(types_attendus)
+    ):
+        raise ErreurScrapingFFN(
+            f"La liste des grilles FFN est incomplète ou ambiguë pour la saison {annee}."
+        )
+
+    return idclt_par_type
+
+
+def _scraper_grille_qualification(
+    annee: str,
+    type_qualif: str,
+    idclt: str,
+    genre: str,
+) -> list[TempsQualification]:
+    url = "https://ffn.extranat.fr/webffn/mtr_perfs.php"
+    soup = _requete_page_ffn(
+        url,
+        {
+            "idact": "mtr",
+            "go": "clt_tps",
+            "idsai": str(annee),
+            "idclt": idclt,
+            "idsex": genre,
+        },
+        f"{TYPE_QUALIF_LABELS[type_qualif]} ({GENRE_LABELS[genre]}) en {annee}",
+    )
+    tbodies = soup.find_all(['thead', 'tbody'])
+    if not tbodies:
+        raise ErreurScrapingFFN(
+            f"FFN n'a pas renvoyé de tableau pour {TYPE_QUALIF_LABELS[type_qualif]} "
+            f"({GENRE_LABELS[genre]}) en {annee}."
+        )
+
+    objets_temps = []
+    bassin_defaut = 25 if type_qualif in ("85", "87") else 50
+    bassin_courant = bassin_defaut
+
+    for tbody in tbodies:
+        texte_tbody = tbody.text.strip()
+        if "exclusivement en bassin de 50" in texte_tbody:
+            bassin_courant = 50
+        elif "exclusivement en bassin de 25" in texte_tbody:
+            bassin_courant = 25
+
+        lignes = tbody.find_all('tr')
+        if not lignes:
+            continue
+
+        cellules_entete = lignes[0].find_all(['td', 'th'])
+        categories_du_tbody = [
+            extraire_libelle_court_categorie(cellule.text)
+            for cellule in cellules_entete[1:]
+            if cellule.text.strip()
+        ]
+
+        for ligne in lignes[1:]:
+            cellules = ligne.find_all('td')
+            if not cellules:
                 continue
 
-            # Extraction des catégories dans la première ligne du tbody
-            premiere_ligne = lignes[0]
-            cellules_entete = premiere_ligne.find_all(['td', 'th'])
-            
-            categories_du_tbody = [
-                extraire_libelle_court_categorie(c.text) 
-                for c in cellules_entete[1:] 
-                if c.text.strip()
-            ]
+            nom_epreuve_brut = cellules[0].text.strip()
+            mots_cles = ["Nage Libre", "Dos", "Brasse", "Papillon", "4 Nages"]
+            if not any(mot in nom_epreuve_brut for mot in mots_cles):
+                continue
 
-            lignes_epreuves = lignes[1:]
-            
-            for ligne in lignes_epreuves:
-                cellules = ligne.find_all('td')
-                if not cellules:
-                    continue
+            nom_epreuve_clean = nettoyer_epreuve(nom_epreuve_brut)
+            for idx, cell in enumerate(cellules[1:]):
+                valeur_temps = cell.text.strip()
+                cat_nom = (
+                    categories_du_tbody[idx]
+                    if idx < len(categories_du_tbody)
+                    else f"C{idx + 1}"
+                )
+                objets_temps.append(
+                    TempsQualification(
+                        annee=str(annee),
+                        type_qualif=type_qualif,
+                        genre=genre,
+                        epreuve=nom_epreuve_clean,
+                        bassin=bassin_courant,
+                        categorie=cat_nom,
+                        temps=valeur_temps,
+                        temps_en_sec=convertir_en_secondes(valeur_temps),
+                    )
+                )
 
-                mots_cles = ["Nage Libre", "Dos", "Brasse", "Papillon", "4 Nages"]
-                nom_epreuve_brut = cellules[0].text.strip()
+    if not objets_temps:
+        raise ErreurScrapingFFN(
+            f"FFN n'a fourni aucune performance pour {TYPE_QUALIF_LABELS[type_qualif]} "
+            f"({GENRE_LABELS[genre]}) en {annee}."
+        )
 
-                if any(mot in nom_epreuve_brut for mot in mots_cles):
-                    # 1. Normalisation du nom de l'épreuve
-                    nom_epreuve_clean = nettoyer_epreuve(nom_epreuve_brut)
+    return objets_temps
 
-                    cellules_temps = cellules[1:]
 
-                    for idx, cell in enumerate(cellules_temps):
-                        valeur_temps = cell.text.strip()
+def scraper_et_enregistrer_temps(
+    annee: str,
+    type_qualif: str,
+    genre: str,
+    force_refresh: bool = False,
+) -> ResultatScrapingGrille:
+    annee = str(annee)
+    type_qualif = str(type_qualif)
+    genre = str(genre)
+    if type_qualif not in TYPE_QUALIF_LABELS:
+        raise ValueError(f"Type de qualification invalide : {type_qualif}")
+    if genre not in GENRES:
+        raise ValueError(f"Genre invalide : {genre}")
 
-                        if idx < len(categories_du_tbody):
-                            cat_nom = categories_du_tbody[idx]
-                        else:
-                            cat_nom = f"C{idx + 1}"
+    stmt = db.select(TempsQualification).filter_by(annee=annee)
+    donnees_en_base = db.session.execute(stmt).scalars().all()
+    par_grille = {}
+    for item in donnees_en_base:
+        par_grille.setdefault((item.type_qualif, item.genre), []).append(item)
 
-                        temps_sec = convertir_en_secondes(valeur_temps)
+    cles_grilles = {
+        (type_code, genre_code)
+        for type_code in TYPE_QUALIF_LABELS
+        for genre_code in GENRES
+    }
+    if not force_refresh and all(par_grille.get(cle) for cle in cles_grilles):
+        return ResultatScrapingGrille(par_grille[(type_qualif, genre)], [])
 
-                        # 3. Instanciation avec des libellés propres
-                        tps_obj = TempsQualification(
-                            annee=str(annee),
-                            type_qualif=str(type_qualif),
-                            genre=str(genre),
-                            epreuve=nom_epreuve_clean,
-                            bassin=int(bassin_courant),
-                            categorie=cat_nom,
-                            temps=valeur_temps,
-                            temps_en_sec=temps_sec
-                        )
-                        objets_temps.append(tps_obj)
+    try:
+        idclt_par_type = _decouvrir_idclt_par_type(annee)
+    except ErreurScrapingFFN as exc:
+        logger.warning("Échec de découverte des grilles FFN pour %s: %s", annee, exc)
+        return ResultatScrapingGrille(
+            par_grille.get((type_qualif, genre), []),
+            [str(exc)],
+        )
 
-        # 4. Insertion / Mise à jour dans SQLite via Upsert
-        if objets_temps:
-            valeurs = [
-                {
-                    'annee': item.annee,
-                    'type_qualif': item.type_qualif,
-                    'genre': item.genre,
-                    'epreuve': item.epreuve,
-                    'bassin': item.bassin,
-                    'categorie': item.categorie,
-                    'temps': item.temps,
-                    'temps_en_sec': item.temps_en_sec
-                }
-                for item in objets_temps
-            ]
+    nouvelles_donnees = []
+    erreurs = []
+    for type_code, idclt in idclt_par_type.items():
+        for genre_code in GENRES:
+            cle = (type_code, genre_code)
+            if not force_refresh and par_grille.get(cle):
+                continue
 
+            try:
+                nouvelles_donnees.extend(
+                    _scraper_grille_qualification(annee, type_code, idclt, genre_code)
+                )
+            except ErreurScrapingFFN as exc:
+                logger.warning("Échec du scraping FFN pour %s en %s: %s", cle, annee, exc)
+                erreurs.append(str(exc))
+
+    if nouvelles_donnees:
+        valeurs = [
+            {
+                'annee': item.annee,
+                'type_qualif': item.type_qualif,
+                'genre': item.genre,
+                'epreuve': item.epreuve,
+                'bassin': item.bassin,
+                'categorie': item.categorie,
+                'temps': item.temps,
+                'temps_en_sec': item.temps_en_sec,
+            }
+            for item in nouvelles_donnees
+        ]
+
+        try:
             with db.session.no_autoflush:
                 stmt = insert(TempsQualification).values(valeurs)
                 stmt_upsert = stmt.on_conflict_do_update(
                     index_elements=['annee', 'categorie', 'genre', 'epreuve', 'type_qualif', 'bassin'],
                     set_={
                         'temps': stmt.excluded.temps,
-                        'temps_en_sec': stmt.excluded.temps_en_sec
-                    }
+                        'temps_en_sec': stmt.excluded.temps_en_sec,
+                    },
                 )
                 db.session.execute(stmt_upsert)
                 db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
 
-            return objets_temps
-
-    except Exception as e:
-        db.session.rollback()
-        print(f"Erreur scraping / enregistrement : {e}")
-        return None
-
-    return None
+    stmt_selection = db.select(TempsQualification).filter_by(
+        annee=annee,
+        type_qualif=type_qualif,
+        genre=genre,
+    )
+    donnees_selection = list(db.session.execute(stmt_selection).scalars().all())
+    return ResultatScrapingGrille(donnees_selection, erreurs)
 
     # ==========================================
     # 3. SCRAPING DES QUALIFIÉS D'UN CLUB

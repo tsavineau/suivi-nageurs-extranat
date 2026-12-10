@@ -174,19 +174,25 @@ def get_grille():
             'success': False,
             'message': 'Paramètres manquants (annee, type_qualif et genre sont requis).'
         }), 400
-
-    # Exécution du scraping / lecture en BDD
-    resultats = scraper_et_enregistrer_temps(annee, type_qualif, genre)
-
-    if resultats is None:
+    if type_qualif not in ('84', '85', '86', '87') or genre not in ('1', '2'):
         return jsonify({
             'success': False,
-            'message': 'Erreur lors de la récupération des données.'
-        }), 500
+            'message': 'Type de qualification ou genre invalide.'
+        }), 400
+
+    # Exécution du scraping / lecture en BDD
+    resultat_scraping = scraper_et_enregistrer_temps(annee, type_qualif, genre)
+
+    if not resultat_scraping.donnees:
+        return jsonify({
+            'success': False,
+            'message': "La grille demandée n'a pas pu être récupérée. Les autres grilles réussies ont été enregistrées.",
+            'erreurs': resultat_scraping.erreurs
+        }), 502
 
     # Transformation des objets SQLAlchemy en liste de dictionnaires pour le JSON
     donnees_json = []
-    for item in resultats:
+    for item in resultat_scraping.donnees:
         donnees_json.append({
             'epreuve': item.epreuve,
             'bassin': item.bassin,
@@ -197,7 +203,8 @@ def get_grille():
 
     return jsonify({
         'success': True,
-        'donnees': donnees_json
+        'donnees': donnees_json,
+        'avertissements': resultat_scraping.erreurs
     }), 200
 
 @app.route('/api/nageur/<int:iuf>/summary', methods=['GET'])
